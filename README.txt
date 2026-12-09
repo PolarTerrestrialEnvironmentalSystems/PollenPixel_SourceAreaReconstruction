@@ -112,6 +112,21 @@ preprocessing files. To retry failed rows from ice_flow_status.csv, set NODES
 and RETRY_FAILED_FLOW <- TRUE in R before sourcing
 scripts/02_PixelFlow_parallel_noOptim_LS.R. The report retains other sites.
 
+To reuse existing preprocessing despite a missing or different fingerprint,
+set IGNORE_PREPROCESSING_FINGERPRINT <- TRUE before sourcing the pixel-flow
+script directly. This does not bypass preprocessing when running main.R.
+Required files, vegetation class consistency, static-class exclusions, and
+valid targets are still checked. This option does not establish that the old
+calibration used the current policy; it explicitly accepts unverified provenance.
+The saved preprocessing fingerprint is never replaced. The ice_cover_log.csv
+and saved psaPixelFlow object record preprocessing_fingerprint_verified.
+
+For example, to retry only previously failed reconstruction sites:
+  NODES <- 5
+  RETRY_FAILED_FLOW <- TRUE
+  IGNORE_PREPROCESSING_FINGERPRINT <- TRUE
+  source("scripts/02_PixelFlow_parallel_noOptim_LS.R")
+
 Prediction omits non-finite pollen rows at ages up to 500 years, outside the
 pixel-flow target ages. PSA 16238 is capped at 26,000 years for pixel flow. Its
 full-age predictions are preserved separately in summaryResults. When an RDA

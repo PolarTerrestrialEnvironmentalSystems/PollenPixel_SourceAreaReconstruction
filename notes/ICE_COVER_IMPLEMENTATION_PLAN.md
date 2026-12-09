@@ -387,3 +387,15 @@ User-approved revision: every pixel defined as ice in the modern time slice stay
 * Regression coverage includes observed modern ice absent from a prescribed mask, simulated modern ice over vegetation, retreat to a completely ice-free prescribed mask, and integration checks for persistent ice, excluded transport cells, and combined-mask diagnostics.
 
 Validation: the full ice-cover regression suite passed, including real-mask alignment, persistent modern ice, temporary site TIFF exports, combined-mask diagnostics, cache reuse/invalidation, and separate worker execution. Production outputs were not changed.
+
+## 16. Explicit reuse without preprocessing fingerprint verification (9 December 2026)
+
+The user requested reuse of existing preprocessing despite mismatched fingerprints, rather than recalibrating all sites. The reported batch completed six sites and rejected 118 at the fingerprint check. For site 1001, RDA/prediction class sets match and exclude 140, but that alone does not establish the provenance of the full calibration.
+
+* Set IGNORE_PREPROCESSING_FINGERPRINT <- TRUE before sourcing the pixel-flow script directly. The default remains strict verification; main.R still runs preprocessing and must not be used to bypass it.
+* The option skips only the fingerprint rejection. Missing required files, invalid targets, static vegetation classes, and inconsistent RDA/prediction class sets still fail the site.
+* Saved preprocessing files and completion fingerprints remain unchanged. The flow signature includes the stored fingerprint and verification status. Logs and the saved psaPixelFlow object record preprocessing_fingerprint_verified; the object also stores the original fingerprint.
+* Use RETRY_FAILED_FLOW <- TRUE alongside the override to retry failed sites from the selected output directory while retaining other status rows. Export the override to parallel workers.
+* This accepts unverified calibration provenance; it does not prove that the historical calibration used the current class policy. No automatic migration or relabeling of old calibration is performed.
+
+Validation: the full ice-cover suite passed, including strict rejection, explicit fingerprint bypass, unchanged preprocessing-marker checksum, saved verification status, compatible flow-cache reuse, and reuse in a separate worker. All site outputs were temporary test fixtures.

@@ -1,7 +1,12 @@
 #################################
 ### PollenPixel: pixel flow    ###
 #################################
-rm(list = setdiff(ls(), c("NODES", "RETRY_FAILED_FLOW")))
+rm(list = setdiff(ls(), c(
+  "NODES", "RETRY_FAILED_FLOW", "IGNORE_PREPROCESSING_FINGERPRINT"
+)))
+IGNORE_PREPROCESSING_FINGERPRINT <- isTRUE(get0(
+  "IGNORE_PREPROCESSING_FINGERPRINT", ifnotfound = FALSE
+))
 
 suppressPackageStartupMessages({
   library(dplyr)
@@ -105,15 +110,23 @@ site_pixel_flow <- function(run) {
     ) %>%
       ice_class_definitions()
 
-    # Class 140 affects calibration and RDA, not just allocation. Old products
-    # must be rebuilt by preprocessing before the new flow can use them.
+    # Fingerprints track provenance. An explicit override permits reuse while
+    # retaining the file, class, and target checks below.
     preprocessing_manifest <- file.path(
       input_dir, "summaryResults", "ice_preprocessing.rds"
     )
     expected_preprocessing <- ice_preprocessing_signature(data_dir)
-    if (!file.exists(preprocessing_manifest) ||
-        !identical(readRDS(preprocessing_manifest), expected_preprocessing)) {
-      stop("Preprocessing is outdated; run scripts/01_Preprocessing_LS.R first.")
+    saved_preprocessing <- if (file.exists(preprocessing_manifest)) {
+      readRDS(preprocessing_manifest)
+    } else {
+      NULL
+    }
+    preprocessing_verified <- identical(saved_preprocessing, expected_preprocessing)
+    if (!preprocessing_verified) {
+      if (!isTRUE(get0("IGNORE_PREPROCESSING_FINGERPRINT", ifnotfound = FALSE))) {
+        stop("Preprocessing is outdated; run scripts/01_Preprocessing_LS.R first.")
+      }
+      message("PSA ", ID, ": reusing preprocessing without fingerprint verification")
     }
 
     input_files <- c(
@@ -128,6 +141,8 @@ site_pixel_flow <- function(run) {
       settings = ice_settings,
       source = ice_source$checksum,
       preprocessing = expected_preprocessing,
+      saved_preprocessing = saved_preprocessing,
+      preprocessing_verified = preprocessing_verified,
       inputs = tools::md5sum(input_files),
       flow_code = tools::md5sum(c(
         "scripts/02_PixelFlow_parallel_noOptim_LS.R",
@@ -388,6 +403,7 @@ site_pixel_flow <- function(run) {
         Age = output_ages[step],
         ice_age = ice_ages[step],
         ice_layer = layer_lookup$layer_name[step],
+        preprocessing_fingerprint_verified = preprocessing_verified,
         modeled_pixels = length(cell_ids),
         ice_free_pixels = eligible_count,
         ice_covered_pixels = sum(current_ice),
@@ -456,6 +472,8 @@ site_pixel_flow <- function(run) {
       permanent_ice = permanent_ice,
       ice_lookup = layer_lookup,
       initial_vegetation = initial_state,
+      preprocessing_fingerprint_verified = preprocessing_verified,
+      saved_preprocessing_fingerprint = saved_preprocessing,
       source = ice_source,
       settings = ice_settings,
       signature = signature
@@ -511,7 +529,8 @@ parallel::clusterExport(
   cl,
   c(
     "project_dir", "rda_dir", "data_dir", "rda_files",
-    "ice_settings", "ice_source", "site_pixel_flow", "plot_landcover_flow"
+    "ice_settings", "ice_source", "site_pixel_flow", "plot_landcover_flow",
+    "IGNORE_PREPROCESSING_FINGERPRINT"
   )
 )
 parallel::clusterApplyLB(cl, seq_len(nrow(rda_files)), site_pixel_flow)

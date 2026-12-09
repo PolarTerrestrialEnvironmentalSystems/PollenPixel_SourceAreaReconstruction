@@ -11,6 +11,28 @@ pool and resets foreach to sequential execution when finished.
 
 Results will be stored in a newly created directory "landcoverchange".
 
+Modern global land-cover areas
+------------------------------
+Run python scripts/modern_landcover_areas.py (requires NumPy and Rasterio).
+This summarizes the original global 2020 C3S land-cover raster, grouping its
+classes using CLASS_GROUPS in the script. It writes
+postprocessing/modern_landcover_areas_grouped.csv with class_code (reconstruction code),
+original_cci_codes, class_name, pixel_count, area_km2, and percent_of_valid_area.
+Codes 0 and 9999 stay unchanged if present as valid values. Water and snow/ice
+are included; NoData/masked pixels are excluded.
+Percentages refer to all valid map area, including water. Documented classes
+with no pixels are reported with zero area.
+
+Pixel areas account for latitude on the WGS84 ellipsoid, using the actual pixel
+boundaries rather than assuming every pixel is 300 m by 300 m. The global map
+is read in strips to limit memory use. Areas and pixel counts are summed by
+reconstruction code without reprojecting or resampling the raster.
+Optional --raster and --output arguments override the input and CSV paths.
+Use --original-classes to report the original CCI classes and metadata names.
+The input must be a single-band uint8, north-up EPSG:4326 raster.
+Run python -m unittest discover -s tests -p test_modern_landcover_areas.py
+to check area conservation, latitude weighting, class labels, and NoData handling.
+
 Time-specific ice cover
 ----------------------
 Data preparation downloads the GLAC ice simulation (approximately 774 MiB) to
@@ -33,10 +55,12 @@ that are ice-free at that age. Vegetation targets describe proportions within
 that available modeled land. Integer target counts conserve the eligible pixel
 total; rounding residuals are assigned by largest remainder, with class-ID ties.
 
-Modern ice cells receive an internal base vegetation class from the nearest
-modern RDA class centroid. This state freezes while covered and re-enters
-vegetation allocation when exposed. Exported ice is class 220, prescribed by the
-simulation; ice is never a vegetation target. Ice is the final overlay across
+Modern ice is permanent: both class 220 in the modern land-cover map and ice
+in the simulation's modern mask remain ice at every reconstruction age. These
+pixels never receive vegetation states or enter transport. Each age combines
+this permanent footprint with its prescribed glacial mask. Additional ice can
+retreat, restoring the underlying vegetation or static class. Exported ice is
+class 220; ice is never a vegetation target. Ice is the final overlay across
 the complete grid, overriding water, static land, and missing background cells.
 Water, bare areas, no-data cells, and lichens/mosses retain their underlying
 values and reappear unchanged when ice retreats. They never enter vegetation
@@ -45,8 +69,7 @@ allocation, even when exposed by retreating ice.
 Lichens and mosses (140) are excluded by policy when class definitions are
 loaded; the workbook itself is not edited. These pixels stay 140 when ice-free
 and display 220 when covered. Class 140 is excluded from calibration, prediction,
-RDA centroids, and transport. Only modern ice cells receive new base vegetation
-seeds, chosen from the retained modeled vegetation classes.
+RDA centroids, and transport. Modern ice cells receive no vegetation seeds.
 
 Run main.R to rebuild and execute the complete workflow. On the first run after
 this change, incompatible class-dependent preprocessing caches are invalidated.
@@ -70,7 +93,10 @@ Per-site outputs include:
   psaChange/psaPixelFlow_new.rda: internal vegetation states, pixel IDs, mask
     paths, age lookup, source checksum, and configuration provenance.
   psaChange/LcovOut_new.rda and LcovOut_new.tif: maps displaying ice as 220.
-  iceMasks/: aligned, cached ice-status rasters (0 = ice-free, 1 = ice).
+  iceMasks/: aligned prescribed simulation masks (0 = ice-free, 1 = ice).
+    The reconstruction adds permanent modern ice in memory. The saved
+    psaPixelFlow object includes this permanent_ice vector; coverage and exposure
+    diagnostics describe the combined masks used for output and transport.
 The project-level preprocessing_status.csv records each selected site's
 preprocessing status, stage, and error message. The standard run reads all sites
 in ala_sites.txt and records sites with missing metadata as skipped. Other

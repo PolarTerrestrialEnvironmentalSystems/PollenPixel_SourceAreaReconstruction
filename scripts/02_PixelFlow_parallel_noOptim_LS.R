@@ -215,7 +215,22 @@ site_pixel_flow <- function(run) {
 
     template <- as(initRast[1], "SpatRaster")
     base_values <- terra::values(template, mat = FALSE)
-    cell_ids <- vegetation_cell_ids(base_values, class_ids, ice_settings)
+    # Keep both observed modern ice and the simulation's modern ice forever.
+    # Cached masks remain the unmodified prescribed simulation layers.
+    mask_files <- vapply(ice_ages, function(age) {
+      aligned_ice_mask(
+        ice_settings,
+        age,
+        template,
+        file.path(dir_out, "iceMasks"),
+        ice_source$checksum
+      )
+    }, character(1))
+    permanent_ice <- ice_mask_values(mask_files[1]) |
+      (base_values %in% ice_settings$ice_class)
+    cell_ids <- vegetation_cell_ids(
+      base_values, class_ids, ice_settings, permanent_ice
+    )
     if (!length(cell_ids)) stop("No reconstructable vegetation pixels.")
 
     # Terra cell IDs are retained explicitly through extraction, masks, and
@@ -255,15 +270,8 @@ site_pixel_flow <- function(run) {
       scaling = 1
     ))[, c("RDA1", "RDA2"), drop = FALSE]
 
-    # Modern ice pixels have no observed vegetation state. Seed once from the
-    # closest stored class centroid, and freeze that state while ice-covered.
+    # Permanent modern ice never receives a vegetation state.
     initial_state <- init_crds$Landcover
-    needs_seed <- !initial_state %in% class_ids
-    initial_state[needs_seed] <- nearest_vegetation_class(
-      pixel_scores[needs_seed, , drop = FALSE],
-      psaOvlp@centers[, c("RDA1", "RDA2"), drop = FALSE],
-      class_ids
-    )
 
     lichen_file <- file.path(summary_dir, "class_140_status.csv")
     lichen_status <- read.csv(file.path(
@@ -300,16 +308,7 @@ site_pixel_flow <- function(run) {
       0.05 * scales::rescale(distance_values, c(0, 100))
     class_costs <- 1 - psaOvlp@overlapp[, , 2]
 
-    mask_files <- vapply(ice_ages, function(age) {
-      aligned_ice_mask(
-        ice_settings,
-        age,
-        template,
-        file.path(dir_out, "iceMasks"),
-        ice_source$checksum
-      )
-    }, character(1))
-    initial_ice <- ice_mask_values(mask_files[1])
+    initial_ice <- permanent_ice
     previous_ice <- initial_ice[cell_ids]
     previous_grid_ice <- initial_ice
     exposed_ever <- rep(FALSE, length(cell_ids))
@@ -331,7 +330,9 @@ site_pixel_flow <- function(run) {
 
     for (step in seq_along(ice_ages)) {
       # Every exported cell needs a known mask, including water and background.
-      ice <- ice_mask_values(mask_files[step])
+      ice <- reconstruction_ice_mask(
+        ice_mask_values(mask_files[step]), permanent_ice
+      )
       current_ice <- ice[cell_ids]
       eligible <- !current_ice
       switches <- 0L
@@ -452,6 +453,7 @@ site_pixel_flow <- function(run) {
       flow = as_tibble(classFlow, .name_repair = "minimal") %>%
         setNames(paste0("LCov_", output_ages)),
       ice_masks = mask_files,
+      permanent_ice = permanent_ice,
       ice_lookup = layer_lookup,
       initial_vegetation = initial_state,
       source = ice_source,

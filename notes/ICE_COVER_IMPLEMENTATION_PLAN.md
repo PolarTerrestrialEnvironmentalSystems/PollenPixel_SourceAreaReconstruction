@@ -374,3 +374,16 @@ Approved performance change: compute source-point/polygon geometry once per site
 * Regression checks compare the new weighted calculation with the original per-age raster calculation for modern, glacial, fully ice-free, and fully ice-covered masks, plus a projected grid. They also cover missing underlying land cover, invalid source masks/locations, and the complete temporary site/worker workflow.
 
 Validation status: all R scripts parse and the regression suite passed, including comparison with the original overlap calculation to tolerance 1e-12, projected/geographic grids, missing-data cases, temporary site exports, cache reuse/invalidation, and separate worker execution. Production outputs were not overwritten by these tests. A currently running R worker retains the functions it loaded at startup; the optimization takes effect on a subsequent run.
+
+## 15. Permanent modern ice (9 December 2026)
+
+User-approved revision: every pixel defined as ice in the modern time slice stays ice throughout reconstruction. This supersedes earlier modern-ice centroid seeding and exposure behavior.
+
+* The permanent footprint is the union of class 220 in the modern land-cover map and the prescribed simulation mask at age zero. Every age uses permanent ice OR its prescribed glacial mask.
+* Permanent ice never receives a vegetation seed or participates in transport, target counts, or vegetation proportions. Ice added outside this footprint may retreat, restoring the stored vegetation or original static class.
+* Exports, source-point/source-area overlap, and coverage/exposure diagnostics all use the combined mask. Modern permanent ice can never produce an exposure event. Ice still overlays water, lichens/mosses, bare land, and missing background.
+* Cached aligned masks remain the original prescribed simulation layers. The saved psaPixelFlow object additionally records the permanent_ice vector needed to reproduce the combined masks.
+* Calibration/class definitions are unchanged. Existing compatible calibration and binary masks remain reusable; the changed flow-code fingerprint requires regenerated maps and diagnostics. Rerun main.R without deleting output directories; outputs are overwritten in their existing locations.
+* Regression coverage includes observed modern ice absent from a prescribed mask, simulated modern ice over vegetation, retreat to a completely ice-free prescribed mask, and integration checks for persistent ice, excluded transport cells, and combined-mask diagnostics.
+
+Validation: the full ice-cover regression suite passed, including real-mask alignment, persistent modern ice, temporary site TIFF exports, combined-mask diagnostics, cache reuse/invalidation, and separate worker execution. Production outputs were not changed.

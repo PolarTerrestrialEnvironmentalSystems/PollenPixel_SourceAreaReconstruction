@@ -40,7 +40,7 @@ ice_cover_settings <- function(data_dir = "input") {
     ice_threshold = 0,
     ice_class = 220,
     static_classes = c(0, 140, 200, 201, 202, 205, 210, 9999),
-    reconstructable_classes = 220
+    reconstructable_classes = numeric()
   )
 }
 
@@ -264,6 +264,15 @@ ice_mask_values <- function(filename, required_cells = NULL) {
   values == 1
 }
 
+reconstruction_ice_mask <- function(prescribed_ice, permanent_ice) {
+  if (!is.logical(prescribed_ice) || !is.logical(permanent_ice) ||
+      length(prescribed_ice) != length(permanent_ice) ||
+      anyNA(prescribed_ice) || anyNA(permanent_ice)) {
+    stop("Reconstruction requires aligned, known prescribed and permanent ice masks.")
+  }
+  prescribed_ice | permanent_ice
+}
+
 nearest_vegetation_class <- function(pixel_scores, centroids, class_ids) {
   pixel_scores <- as.matrix(pixel_scores)
   centroids <- as.matrix(centroids)
@@ -378,12 +387,17 @@ ice_free_pixel_flow <- function(previous, eligible, class_ids, target_shares,
 }
 
 vegetation_cell_ids <- function(base_values, class_ids,
-                                settings = ice_cover_settings()) {
+                                settings = ice_cover_settings(),
+                                permanent_ice = base_values %in% settings$ice_class) {
   if (anyNA(class_ids) || anyDuplicated(class_ids) ||
       any(class_ids %in% c(settings$static_classes, settings$ice_class))) {
     stop("Static classes or ice found in the vegetation class set; rebuild preprocessing.")
   }
-  which(base_values %in% c(class_ids, settings$reconstructable_classes))
+  if (!is.logical(permanent_ice) || anyNA(permanent_ice) ||
+      length(permanent_ice) != length(base_values)) {
+    stop("Permanent ice must be known across the complete vegetation grid.")
+  }
+  which(base_values %in% class_ids & !permanent_ice)
 }
 
 ice_output_values <- function(base_values, cell_ids, vegetation, ice,
@@ -393,8 +407,8 @@ ice_output_values <- function(base_values, cell_ids, vegetation, ice,
     stop("Output requires an aligned, known ice mask across the complete grid.")
   }
   if (any(is.na(base_values[cell_ids])) ||
-      any(base_values[cell_ids] %in% settings$static_classes)) {
-    stop("Static pixels cannot receive reconstructed vegetation.")
+      any(base_values[cell_ids] %in% c(settings$static_classes, settings$ice_class))) {
+    stop("Static pixels and modern ice cannot receive reconstructed vegetation.")
   }
   base_values[cell_ids] <- vegetation
   # Ice is the last overlay and overrides water, static land, and missing data.

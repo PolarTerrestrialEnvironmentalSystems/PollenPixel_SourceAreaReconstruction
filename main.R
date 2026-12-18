@@ -1,11 +1,14 @@
 #main script to run complete source area construction
 rm(list = ls())
 
-# set the amount of cores you want to use for parallel computing
-NODES <- 20
+setwd(getSrcDirectory(function(){})[1])
 
-source("00_data_prep.R")
+source("scripts/00_data_prep.R")
 
-source("01_Preprocessing_LS.R")
+# Worker limit for preprocessing, regression fitting, and pixel flow.
+# Set after data preparation, which clears the global environment.
+NODES <- 5
 
-source("02_PixelFlow_parallel_noOptim_LS.R")
+source("scripts/01_Preprocessing_LS.R")
+ 
+source("scripts/02_PixelFlow_parallel_noOptim_LS.R")

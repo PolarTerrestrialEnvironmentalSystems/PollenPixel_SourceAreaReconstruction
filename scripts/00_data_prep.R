@@ -64,7 +64,6 @@ check_and_load <- function(package_name){
   is_there <- require(package_name,
                       character.only = TRUE)
   if(!is_there){
-    print("installing ",package_name)
     install.packages(package_name)
     require(package_name,
             character.only = TRUE)
@@ -75,3 +74,9 @@ sapply(packages,
        check_and_load,
        USE.NAMES = FALSE)
 sf_use_s2(FALSE)
+
+# Ice is downloaded independently of the main archive, including on existing
+# installations. Validation needs terra, so run it after package setup.
+source("scripts/ice_cover.R")
+configure_spatial_runtime()
+ice_source <- prepare_ice_cover()

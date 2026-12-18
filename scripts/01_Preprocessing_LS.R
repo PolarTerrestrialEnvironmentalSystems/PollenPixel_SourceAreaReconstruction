@@ -8,6 +8,8 @@
 
 #source functions scripts
 source("scripts/LandCoverChange_ElasticNet.R")
+source("scripts/ice_cover.R")
+invisible(.worker_count())
 
 #############
 ### Setup ###
@@ -31,21 +33,33 @@ psa_metadata  <- read_csv(glue::glue("{metadata_path}/PSA_locations_northern_hem
                           show_col_types = F)
 
 
-#psa_selection  <- psa_metadata$Dataset_ID[1:5]
 psa_selection <- readLines(glue::glue("{metadata_path}/ala_sites.txt")) |> 
   tail(-1) |> 
   as.numeric()
 
-errorTab <- tibble(ID = 1:length(psa_selection), 
-                   SA = psa_selection, 
-                   time = NA, 
-                   timeunit = NA, 
-                   status = NA, 
-                   errorMsg = NA)
+errorTab <- tibble(
+  ID = seq_along(psa_selection),
+  SA = psa_selection,
+  time = NA_real_,
+  timeunit = NA_character_,
+  status = NA_character_,
+  errorMsg = NA_character_,
+  stage = NA_character_
+)
 i <- 0
 for(pp in psa_selection) {
 
   rr <- which(psa_metadata$Dataset_ID==pp)
+  if (!length(rr)) {
+    row <- match(pp, errorTab$SA)
+    errorTab$stage[row] <- "directory_setup"
+    errorTab$status[row] <- "skipped"
+    errorTab$errorMsg[row] <- "No matching site metadata."
+    message("PSA ", pp, ": skipped because site metadata is missing.")
+    dir.create(project_dir, showWarnings = FALSE)
+    write.csv(errorTab, file.path(project_dir, "preprocessing_status.csv"), row.names = FALSE)
+    next
+  }
     
   cat("\n")
   print(paste0("PSA: ", 
@@ -57,6 +71,7 @@ for(pp in psa_selection) {
   i <- i + 1
   
   timetrack <- Sys.time()
+  preprocessing_stage <- "directory_setup"
   failsafe  <- tryCatch({
   
   
@@ -77,10 +92,15 @@ for(pp in psa_selection) {
 
     dir_out <- glue::glue("{project_dir}/PSA_{current_psa$Dataset_ID}__{psa_long}_{psa_lat}/")
     if(!file.exists(dir_out)) {
-      dir.create(dir_out)
+      dir.create(dir_out, recursive = TRUE)
       createFolders(dir_out)
       fs::dir_tree(path = dir_out, recurse = TRUE)
     }
+
+    # Class policy changes calibration, RDA, and initialization together.
+    # Reuse only preprocessing products made with the same class configuration.
+    preprocessing_signature <- ice_preprocessing_signature(data_dir)
+    ice_preprocessing_cache(dir_out, preprocessing_signature)
   }
   
   #### 1.2 Spatial extent and resolution
@@ -118,17 +138,19 @@ for(pp in psa_selection) {
   
   #### 1.3 Create vegetation object for PSA
   {
+    preprocessing_stage <- "vegetation_setup"
     # load data, filter pollen source areas in region and/or calibration subset
-    if(!file.exists(glue::glue("{dir_out}/summaryResults/psaVeg.rda")) & check_files) {
+    if(!file.exists(glue::glue("{dir_out}summaryResults/psaVeg.rda")) & check_files) {
       psaVeg <- make_psaVeg(ID, psa, radius, calibration_buffer, resolution, PSAmax, proj = "laea",
                             veg_folder = file.path(data_dir, "data", "vegetation_cover"), 
-                            fc = 1/500, dt = 500, k = 5, nrCores = 9)
-      save(psaVeg, file = glue::glue("{dir_out}/summaryResults/psaVeg.rda"))
+                            fc = 1/500, dt = 500, k = 5)
+      save(psaVeg, 
+           file = glue::glue("{dir_out}summaryResults/psaVeg.rda"))
       
       plot(psaVeg)
-      ggsave(glue::glue("{dir_out}/summaryResults/Map.png"), width = 10, height = 10, units = "cm")
+      ggsave(glue::glue("{dir_out}summaryResults/Map.png"), width = 10, height = 10, units = "cm")
       
-    } else load(glue::glue("{dir_out}/summaryResults/psaVeg.rda"))
+    } else load(glue::glue("{dir_out}summaryResults/psaVeg.rda"))
     
   }
   
@@ -139,7 +161,8 @@ for(pp in psa_selection) {
   
   #### 2.1 Modern LandCover share
   {
-    if(!file.exists(glue::glue("{dir_out}/psaEnv/modernVegetation.rda"))) {
+    preprocessing_stage <- "modern_vegetation"
+    if(!file.exists(glue::glue("{dir_out}psaEnv/modernVegetation.rda"))) {
       ### modern time threshold for calibration
       modern_age_threshold <- 1000 
       
@@ -151,14 +174,23 @@ for(pp in psa_selection) {
       save(modernVegetation, file = glue::glue("{dir_out}/psaEnv/modernVegetation.rda"))
     } else load(glue::glue("{dir_out}/psaEnv/modernVegetation.rda"))
     
-    class_defs <- readxl::read_excel(glue::glue("{data_dir}/settings/landcover_class_definitions_mod.xlsx")) 
+    class_defs <- readxl::read_excel(
+      file.path(data_dir, "settings", "landcover_class_definitions_mod.xlsx")
+    ) %>%
+      ice_class_definitions()
   } ## end 2.1
   
   #### 2.2 CCI LandCover map of PSA
   {
-    roi_sf  <- psaVeg@regionMap %>% st_transform(4326)
-    roi     <- roi_sf %>% st_shift_longitude() %>% sf_as_ee()
-    dataset <- ee$Image(glue::glue("users/slisovski/LandCoverChange/LandCover_CCI_{resolution}"))
+    preprocessing_stage <- "landcover_map"
+    roi_sf  <- psaVeg@regionMap %>% 
+      st_transform(4326)
+    roi     <- roi_sf %>% 
+      st_shift_longitude() %>% 
+      sf_as_ee()
+    dataset <- ee$Image(
+      glue::glue("users/slisovski/LandCoverChange/LandCover_CCI_{resolution}")
+    )
     
     if(!file.exists(glue::glue("{dir_out}/summaryResults/dataset_rast.tiff")) & check_files) {
       if(diff(range(st_coordinates(roi_sf)[,1]))<100) {
@@ -193,6 +225,7 @@ for(pp in psa_selection) {
   
   #### 2.3 Modern LandCover shares in PSA
   { 
+    preprocessing_stage <- "landcover_shares"
     
     ### Classes present in buffer to use in calibration/prediction
     roi_maxbuffer = sf_as_ee(psaVeg@psas %>% filter(Dataset_ID==ID) %>% st_buffer(.$'Pollen_Source_Radius [m]' + (max_buffer*1000)) %>% 
@@ -204,18 +237,46 @@ for(pp in psa_selection) {
       scale      = dataset$projection()$nominalScale()$getInfo()
     )$getInfo()
     
-    filterLCover = tibble(Class_Code = as.numeric(names(classes_buffer$features[[1]][[4]][[6]])),
-                          count = unlist(classes_buffer$features[[1]][[4]][[6]])) %>%
-      left_join(class_defs %>% 
-                  mutate(Merge_To_Class = ifelse(!is.na(Merge_To_Class), Merge_To_Class, Class_Code)) %>%
-                  filter(Include_Class_In_Calibration) %>% 
-                  dplyr::select(Class_Code, Merge_To_Class), 
-                by = 'Class_Code') %>%
-      filter(!is.na(Merge_To_Class)) %>% 
-      group_by(Merge_To_Class) %>% 
-      summarise(count = sum(count)) %>% 
-      filter(count>=pxl_extract_PSA_buffer) %>%
+    buffer_counts <- classes_buffer$features[[1]][[4]][[6]]
+    calibration_classes <- class_defs %>%
+      mutate(
+        Merge_To_Class = ifelse(
+          is.na(Merge_To_Class), Class_Code, Merge_To_Class
+        )
+      ) %>%
+      filter(Include_Class_In_Calibration) %>%
+      dplyr::select(Class_Code, Merge_To_Class)
+
+    buffer_count_table <- tibble(
+      Class_Code = as.numeric(names(buffer_counts)),
+      count = as.numeric(unlist(buffer_counts))
+    )
+    class_counts <- buffer_count_table %>%
+      left_join(calibration_classes, by = "Class_Code") %>%
+      filter(!is.na(Merge_To_Class)) %>%
+      group_by(Merge_To_Class) %>%
+      summarise(count = sum(count)) %>%
       rename(Lcov = Merge_To_Class)
+
+    filterLCover <- class_counts %>%
+      filter(count >= pxl_extract_PSA_buffer)
+
+    lichen_count <- sum(buffer_count_table$count[buffer_count_table$Class_Code == 140])
+    lichen_status <- data.frame(
+      Dataset_ID = ID,
+      class = 140,
+      observed_pixels = lichen_count,
+      minimum_pixels = pxl_extract_PSA_buffer,
+      retained = FALSE,
+      stage = "class_policy",
+      reason = "Excluded by policy; modern lichens/mosses remain static beneath ice",
+      converted_pixels = 0L
+    )
+    write.csv(
+      lichen_status,
+      file.path(dir_out, "summaryResults", "class_140_status.csv"),
+      row.names = FALSE
+    )
     
     if(!file.exists(glue::glue("{dir_out}/summaryResults/lcovShares.rda"))) {
       
@@ -233,26 +294,36 @@ for(pp in psa_selection) {
   
   #### 2.4 Translate Vegetation to Landcover
   {
+    preprocessing_stage <- "vegetation_calibration"
     if(!file.exists(glue::glue("{dir_out}/summaryResults/veg_lc_model_new.rda")) & check_files) {
       Sys.unsetenv("LD_LIBRARY_PATH")
-      cl <- parallel::makeCluster(20)
-      doParallel::registerDoParallel(cl)
       veg_lc_model <- regressionModel(psaVeg, 
                                       lcovShares, 
                                       vegetation_modern_years = 1000, 
                                       prefilter_taxa = T) %>% 
         suppressWarnings()
-      stopCluster(cl)
       
       save(veg_lc_model, 
            file = glue::glue("{dir_out}/summaryResults/veg_lc_model_new.rda"))
       
     } else load(glue::glue("{dir_out}/summaryResults/veg_lc_model_new.rda"))
     
-    if(!file.exists(glue::glue("{dir_out}/summaryResults/psaLCover_new.rda")) & check_files) {
-      psaLCover <- make_psaLCover(ID = ID, psaVeg, lcovShares, veg_lc_model)
-      save(psaLCover, file = glue::glue("{dir_out}/summaryResults/psaLCover_new.rda"))
-    } else load(glue::glue("{dir_out}/summaryResults/psaLCover_new.rda"))
+    prediction_file <- file.path(dir_out, "summaryResults", "psaLCover_new.rda")
+    if(!file.exists(prediction_file) & check_files) {
+      psaLCover <- make_psaLCover(ID = ID, psaVeg, lcovShares, veg_lc_model,
+                                omit_invalid_recent_ages = TRUE)
+      save(psaLCover, file = prediction_file)
+    } else load(prediction_file)
+
+    if (ID == 16238) {
+      predictions <- psaLCover@landcover_ts
+      older <- which(predictions$Dataset_ID == ID & predictions$Age > 26000)
+      if (length(older)) {
+        psaLCover@landcover_ts <- predictions[-older, , drop = FALSE]
+        backup <- ice_save_capped_prediction(psaLCover, prediction_file)
+        message("PSA ", ID, ": capped at 26000 years. Full predictions in ", basename(backup))
+      }
+    }
     
   } ## end 2.4
   
@@ -263,6 +334,7 @@ for(pp in psa_selection) {
   
   #### 3.1 Pixel selection
   {
+    preprocessing_stage <- "pixel_selection"
     if(!file.exists(glue::glue("{dir_out}/psaCrds/psaCrds.rda")) & check_files) {
       
       ## filterLCover
@@ -361,6 +433,7 @@ for(pp in psa_selection) {
   
   #### 3.2 Add climate variables & z-transformation parameters
   {
+    preprocessing_stage <- "environmental_predictors"
     threshold <- 0.15 ### 15 percentile of sample size across samples in one PSA
       
     load(glue::glue("{dir_out}/psaCrds/psaCrds.rda"))
@@ -432,6 +505,7 @@ for(pp in psa_selection) {
     
   #### 3.3 RDA models   
   {
+    preprocessing_stage <- "rda_models"
   
     ## env_stars: z-transformed environmental variables
     ## psaCrds:   coordinates of selected pixels per class
@@ -440,23 +514,24 @@ for(pp in psa_selection) {
     if(!file.exists(glue::glue("{dir_out}/psaOvlp/psaOvlp.rda")) & check_files) {
         
         load(glue::glue("{dir_out}/psaEnv/env_stars.rda")) ## env_stars
-        load(glue::glue("{dir_out}/psaCrds/psaCrds.rda"))  ## psaCrds
-        load(glue::glue("{dir_out}/psaEnv/psaEnv.rda"))    ## psaEnv
-        
-        datst <- psaCrds %>% st_drop_geometry() %>% dplyr::select(-Dataset_ID) %>%
-          bind_cols(psaEnv) %>% mutate(lcov = as.factor(lcov))
-        
-        sampleSize  <- datst %>% group_by(lcov) %>% summarise(sample = n())
-        thrsh       <- quantile(sampleSize$sample, probs = threshold)
-        
-        dataset_sub <- sampleSize %>% mutate(sample = ifelse(sample>thrsh, thrsh, sample)) %>% 
-          group_split(lcov) %>% lapply(., function(x) {
-            datst %>% filter(lcov == x$lcov) %>% arrange(dist) %>% dplyr::select(-dist) %>% slice(1:x$sample)
-          }) %>% Reduce("rbind", .) %>% mutate(source = "calibration")
-      
-        rdaOut <- rdaMod(dataset_sub %>% dplyr::select(-source), ID = ID)
-        
-        save(rdaOut, file = glue::glue("{dir_out}/summaryResults/rdaOut.rda"))
+        rda_file <- file.path(dir_out, "summaryResults", "rdaOut.rda")
+        if (file.exists(rda_file)) {
+          load(rda_file)
+        } else {
+          load(glue::glue("{dir_out}/psaCrds/psaCrds.rda"))
+          load(glue::glue("{dir_out}/psaEnv/psaEnv.rda"))
+          datst <- psaCrds %>% st_drop_geometry() %>% dplyr::select(-Dataset_ID) %>%
+            bind_cols(psaEnv) %>% mutate(lcov = as.factor(lcov))
+          sampleSize <- datst %>% group_by(lcov) %>% summarise(sample = n())
+          thrsh <- quantile(sampleSize$sample, probs = threshold)
+          dataset_sub <- sampleSize %>% mutate(sample = ifelse(sample > thrsh, thrsh, sample)) %>%
+            group_split(lcov) %>% lapply(., function(x) {
+              datst %>% filter(lcov == x$lcov) %>% arrange(dist) %>%
+                dplyr::select(-dist) %>% slice(1:x$sample)
+            }) %>% Reduce("rbind", .)
+          rdaOut <- rdaMod(dataset_sub, ID = ID)
+          save(rdaOut, file = rda_file)
+        }
         
         ### Overlap and centers
         #### ovlp range
@@ -471,11 +546,12 @@ for(pp in psa_selection) {
         psaOvlp <- make_psaOvlp(rdaOut, range_axes = apply(zTransEnvRDA, 2, range))
         
         save(psaOvlp, file = glue::glue("{dir_out}/psaOvlp/psaOvlp.rda"))
-      }
+      } else load(file.path(dir_out, "psaOvlp", "psaOvlp.rda"))
   } ## end 3.3
     
   ### 3.4 plot RDA output
   {
+    preprocessing_stage <- "rda_figures"
     if(!file.exists(glue::glue("{dir_out}/summaryResults/rda_summary.png")) & check_files) {
       load(glue::glue("{dir_out}/psaOvlp/psaOvlp.rda"))
       plotRDAsummary(ID, dir_out, class_defs)
@@ -489,13 +565,14 @@ for(pp in psa_selection) {
   
   #### 4.1 Init Maps
   {
+    preprocessing_stage <- "initial_map"
 
    ## load(z-trans variables)
    load(glue::glue("{dir_out}/psaEnv/env_stars.rda"))
    
    ## LandCover Init Map 
-   if(!file.exists(glue::glue("{dir_out}/summaryResults/map_init.png"))  & check_files) {
-      dataset_rast <- read_stars(glue::glue("{dir_out}/summaryResults/dataset_rast.tiff"))
+   if(!file.exists(glue::glue("{dir_out}summaryResults/map_init.png"))  & check_files) {
+      dataset_rast <- read_stars(glue::glue("{dir_out}summaryResults/dataset_rast.tiff"))
         
       mergeTab    <- class_defs %>% 
         mutate(lcov = ifelse(is.na(Merge_To_Class), Class_Code, Merge_To_Class)) %>%
@@ -528,7 +605,7 @@ for(pp in psa_selection) {
             xlab("") + ylab("") +
             theme_light()
           
-          ggsave(plot = pl_human, file = glue::glue("{dir_out}/summaryResults/map_init_withHuman.png"), width = 20, height = 12, units = "cm")
+          ggsave(plot = pl_human, file = glue::glue("{dir_out}summaryResults/map_init_withHuman.png"), width = 20, height = 12, units = "cm")
           
           transPxl <- initRast[1] %>% 
             st_as_sf(na.rm = FALSE) %>% 
@@ -558,7 +635,7 @@ for(pp in psa_selection) {
                 newdata = transEnv %>% as.data.frame(),
                 type = "wa",
                 scaling = 1
-              )[,1:2] %>% 
+              )[, 1:2, drop = FALSE] %>%
               as.data.frame() %>% 
               st_as_sf(coords = c("RDA1", "RDA2"))
           ) %>% 
@@ -601,8 +678,8 @@ for(pp in psa_selection) {
         xlab("") + ylab("") +
         theme_light()
       
-      save(initRast, file = glue::glue("{dir_out}/summaryResults/initRast.rda"))
-      ggsave(glue::glue("{dir_out}/summaryResults/map_init.png"), 
+      save(initRast, file = glue::glue("{dir_out}summaryResults/initRast.rda"))
+      ggsave(glue::glue("{dir_out}summaryResults/map_init.png"), 
              width = 20, 
              height = 12, 
              units = "cm")
@@ -610,33 +687,57 @@ for(pp in psa_selection) {
   
   }
     
+    ice_preprocessing_cache(
+      dir_out,
+      preprocessing_signature,
+      complete = TRUE
+    )
+
   }, error = function(e) e)
   
   # -------------------------------------------------------------------------------------------------
   
-  if(any(class(failsafe)=="error")){ 
-    
-    errorTab[which(errorTab$ID == rr),5] <- "failed"
-    errorTab[which(errorTab$ID == rr),6] <- failsafe[1]
-    
-  }else{errorTab[which(errorTab$ID == rr),5] <- "ok"}
-  
-  errorTab[which(errorTab$ID == rr),3] <- round(as.numeric(difftime(Sys.time(), timetrack, units = "mins")), digits =2) 
-  errorTab[which(errorTab$ID == rr),4] <- "min"
-  
-  # -------------------------------------------------------------------------------------------------
-  
-  ### save overview tables every 50 sites:
-  
-  if(i %% 2 == 0 | i == length(psa_selection)) {
-    
-    write.table(errorTab, 
-                file = glue::glue("{project_dir}2024_02_13_logfile_until_pixelflow_part1.csv"), 
-                sep="\t", 
-                row.names=FALSE)
-    
+  # rr addresses the full metadata table; it is not a row of this selection's
+  # status table. Match the dataset ID so failures cannot disappear from logs.
+  log_row <- match(pp, errorTab$SA)
+  errorTab$stage[log_row] <- preprocessing_stage
+  errorTab$time[log_row] <- round(
+    as.numeric(difftime(Sys.time(), timetrack, units = "mins")),
+    digits = 2
+  )
+  errorTab$timeunit[log_row] <- "min"
+
+  if (inherits(failsafe, "error")) {
+    errorTab$status[log_row] <- "failed"
+    errorTab$errorMsg[log_row] <- conditionMessage(failsafe)
+    message(
+      "PSA ", pp, " preprocessing failed at ", preprocessing_stage, ": ",
+      conditionMessage(failsafe)
+    )
+  } else {
+    errorTab$status[log_row] <- "ok"
   }
+
+  write.csv(
+    errorTab,
+    file.path(project_dir, "preprocessing_status.csv"),
+    row.names = FALSE
+  )
   
   # -------------------------------------------------------------------------------------------------
   
+}
+
+if (any(errorTab$status == "failed", na.rm = TRUE)) {
+  failed <- errorTab[errorTab$status == "failed", ]
+  details <- paste0(
+    "PSA ", failed$SA, " [", failed$stage, "]: ", failed$errorMsg,
+    collapse = "\n"
+  )
+  stop(
+    "Preprocessing failed; pixel flow was not started.\n",
+    details,
+    "\nSee ", file.path(project_dir, "preprocessing_status.csv"),
+    call. = FALSE
+  )
 }
